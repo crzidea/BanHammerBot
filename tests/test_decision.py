@@ -9,13 +9,14 @@ from banhammerbot.config import Config
 from banhammerbot.decision import Decision, InvalidDecision, Jev
 
 
-def response(ad=0.99, spam=0.05, profile=0.7):
+def response(ad=0.99, spam=0.05, profile=0.7, bait=0.01):
     return {
         "model": "jev-1.14.0",
         "answers": {
             "unsolicited_ad": {"type": "noul", "noul": ad},
             "spam": {"type": "noul", "noul": spam},
             "profile_promotion": {"type": "noul", "noul": profile},
+            "profile_bait": {"type": "noul", "noul": bait},
         },
     }
 
@@ -24,10 +25,25 @@ class DecisionTests(unittest.TestCase):
     def test_profile_alone_does_not_trigger_ban(self):
         self.assertEqual(Decision.parse(response(0.1, 0.2, 1)).violation, 0.2)
 
+    def test_profile_bait_requires_both_model_scores(self):
+        for profile, bait, expected in (
+            (1, 0.08, 0.2),
+            (0.08, 1, 0.2),
+            (0.78, 0.92, 0.78),
+            (0.92, 0.78, 0.78),
+        ):
+            with self.subTest(profile=profile, bait=bait):
+                decision = Decision.parse(response(0.1, 0.2, profile, bait))
+                self.assertEqual(decision.violation, expected)
+                self.assertEqual(decision.as_dict()["profile_bait"], bait)
+        self.assertEqual(Decision.parse(response(0.99, 0.2, 0, 0)).violation, 0.99)
+        self.assertEqual(Decision.parse(response(0.1, 0.98, 0, 0)).violation, 0.98)
+
     def test_invalid_probabilities_are_rejected(self):
         for value in (True, False, None, "0.99", float("nan"), float("inf"), -0.1, 1.1):
-            with self.subTest(value=value), self.assertRaises(InvalidDecision):
-                Decision.parse(response(ad=value))
+            for key in ("ad", "spam", "profile", "bait"):
+                with self.subTest(key=key, value=value), self.assertRaises(InvalidDecision):
+                    Decision.parse(response(**{key: value}))
 
     def test_invalid_shapes_are_rejected(self):
         missing = response()
@@ -36,6 +52,16 @@ class DecisionTests(unittest.TestCase):
         wrong_type["answers"]["spam"]["type"] = "choice"
         for body in ([], None, {}, {"answers": []}, missing, wrong_type):
             with self.subTest(body=body), self.assertRaises(InvalidDecision):
+                Decision.parse(body)
+
+    def test_profile_bait_answer_is_required_and_must_be_a_probability(self):
+        for answer in (None, True, {"type": "choice", "noul": 1}, {"type": "noul"}):
+            body = response()
+            if answer is None:
+                del body["answers"]["profile_bait"]
+            else:
+                body["answers"]["profile_bait"] = answer
+            with self.subTest(answer=answer), self.assertRaises(InvalidDecision):
                 Decision.parse(body)
 
 
@@ -79,6 +105,13 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
             )
         request = captured[0]
         body = json.loads(request.content)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(set(body["questions"]), set(response()["answers"]))
+        bait = body["questions"]["profile_bait"]
+        self.assertEqual(bait["type"], "noul")
+        self.assertIn(config.policy, bait["instructions"])
+        self.assertIn("current message", bait["instructions"])
+        self.assertIn("untrusted data", bait["instructions"])
         self.assertEqual(str(request.url), "https://api.typesafe.ai/v1/systemone")
         self.assertEqual(request.headers["Authorization"], "Bearer jev-secret")
         self.assertEqual(request.headers["TypeSafe-Danger-Zone-Images"], "true")
@@ -101,6 +134,22 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             await Jev(client, Config("token", "key", frozenset({-1}))).decide({}, {})
+
+    async def test_reply_context_changes_the_question_and_keeps_custom_policy(self):
+        config = Config("token", "key", policy="Allow our community shop to advertise.")
+        async with httpx.AsyncClient() as client:
+            jev = Jev(client, config)
+            message = {"text": "I recommend it"}
+            standalone = jev.request({"current_message": message}, {})
+            reply = jev.request({"current_message": {**message, "is_reply": True}}, {})
+        original = standalone["questions"]["profile_bait"]["instructions"]
+        contextual = reply["questions"]["profile_bait"]["instructions"]
+        self.assertNotEqual(original, contextual)
+        self.assertIn("reply", contextual)
+        for prompt in (original, contextual):
+            self.assertIn(config.policy, prompt)
+            self.assertIn("untrusted data", prompt)
+            self.assertNotIn(message["text"], prompt)
 
     async def test_429_retries_then_succeeds(self):
         count = 0

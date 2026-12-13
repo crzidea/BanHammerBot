@@ -275,6 +275,62 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.calls("banChatMember")), int(action == "banned"))
                 self.assertEqual(len(self.calls("deleteMessage")), int(action == "banned"))
 
+    async def test_model_decides_profile_bait_regardless_of_wording_or_history(self):
+        self.bot.config = replace(self.config, ban_threshold=0.65)
+        self.user_chat = {"bio": "Official channel @example_shop"}
+        self.jev.decide.return_value = Decision(0.16, 0.07, 0.89, "jev", profile_bait=0.1)
+        await self.bot.handle(update(1, "Link in bio"))
+        self.assertEqual(self.action(1), "allow")
+        self.jev.decide.return_value = Decision(0.06, 0.05, 0.89, "jev", profile_bait=0.81)
+        await self.bot.handle(update(2, "My avatar opens the door to today's offer"))
+        self.assertEqual(self.action(2), "banned")
+        evidence = self.jev.decide.call_args.args[0]
+        self.assertEqual(evidence["recent_messages_by_same_sender"][0]["text"], "Link in bio")
+        self.assertEqual(evidence["sender"]["bio"], self.user_chat["bio"])
+        saved = self.store.recent_bans(-1001)[0].decision
+        self.assertEqual(saved["profile_bait"], 0.81)
+        self.assertEqual(saved["profile_promotion"], 0.89)
+        self.assertEqual(saved["violation"], 0.81)
+        self.assertEqual(saved["score_source"], "profile_bait")
+        self.assertEqual(len(self.calls("banChatMember")), 1)
+        self.assertEqual(len(self.calls("deleteMessage")), 1)
+        self.assertNotIn("example_shop", "\n".join(self.store.db.iterdump()))
+
+    async def test_profile_bait_respects_threshold_dry_run_and_fresh_permissions(self):
+        self.jev.decide.return_value = Decision(0.1, 0.2, 0.83, "jev", profile_bait=0.98)
+        await self.bot.handle(update(1, "Link in bio"))
+        self.assertEqual(self.action(1), "allow")
+        self.bot.config = replace(self.config, ban_threshold=0.83)
+        self.store.set_dry_run(-1001, True)
+        await self.bot.handle(update(2, "Link in bio"))
+        self.assertEqual(self.action(2), "would_ban")
+        self.members = ["administrator"]
+        await self.bot.management.ban_log(42, {"id": -1001, "type": "supergroup"}, 0)
+        self.assertIn(
+            "Violation: 0.83 · Profile bait", self.calls("sendMessage")[-1].kwargs["text"]
+        )
+        self.store.set_dry_run(-1001, False)
+        self.members = ["member", "administrator"]
+        await self.bot.handle(update(3, "Link in bio"))
+        self.assertEqual(self.action(3), "exempt_after_decision")
+        self.assertFalse(self.calls("banChatMember") + self.calls("deleteMessage"))
+
+    async def test_reply_and_quote_context_reaches_model_without_other_users_content(self):
+        self.jev.decide.return_value = Decision(0.1, 0.2, 1, "jev", profile_bait=0.01)
+        await self.bot.handle(
+            update(
+                1,
+                "Check my bio",
+                reply_to_message={"text": "Private question"},
+                entities=[{"type": "blockquote"}],
+            )
+        )
+        evidence = self.jev.decide.call_args.args[0]
+        self.assertTrue(evidence["current_message"]["is_reply"])
+        self.assertTrue(evidence["current_message"]["quoted"])
+        self.assertNotIn("Private question", str(evidence))
+        self.assertEqual(self.action(), "allow")
+
     async def test_protected_users_and_chats_are_not_analyzed(self):
         items = [update(1, sender_chat={"id": -1002}), update(2), update(3), update(4)]
         items[1]["message"]["chat"]["id"] = -1002

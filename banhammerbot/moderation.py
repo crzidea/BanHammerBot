@@ -21,10 +21,13 @@ BIO_LOOKUP_TIMEOUT = 3
 def message_summary(message: dict) -> dict:
     """Only this sender's content is included; replies/forwarded sender identities are excluded."""
     links = []
+    quoted = False
     for text_key, entity_key in (("text", "entities"), ("caption", "caption_entities")):
         raw = message.get(text_key, "").encode("utf-16-le")
         for entity in message.get(entity_key, []):
-            if entity.get("type") == "text_link":
+            if entity.get("type") in {"blockquote", "expandable_blockquote", "code", "pre"}:
+                quoted = True
+            elif entity.get("type") == "text_link":
                 links.append(entity.get("url", "")[:2048])
             elif entity.get("type") in {"url", "mention", "email"}:
                 start = entity["offset"] * 2
@@ -39,6 +42,8 @@ def message_summary(message: dict) -> dict:
         "links": links[:30],
         "media_types": [key for key in MEDIA_TYPES if key in message],
         "forwarded": "forward_origin" in message,
+        "is_reply": any(key in message for key in ("reply_to_message", "external_reply", "quote")),
+        "quoted": quoted,
     }
     if "document" in message:
         result["document_name"] = message["document"].get("file_name", "")[:256]

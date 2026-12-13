@@ -268,9 +268,21 @@ class Management:
                 channel_id = str(chat_id)[4:]
                 message = f'<a href="https://t.me/c/{channel_id}/{entry.message_id}">{message}</a>'
             text += f"Message: {message}"
-            scores = [(entry.decision or {}).get(key) for key in ("unsolicited_ad", "spam")]
+            decision = entry.decision or {}
+            # Older entries predate profile bait and only used the ad and spam scores.
+            scores = (
+                [decision["violation"]]
+                if "violation" in decision
+                else [decision.get("unsolicited_ad"), decision.get("spam")]
+            )
             if all(type(score) in (float, int) and 0 <= score <= 1 for score in scores):
                 text += f" · Violation: {max(scores):.2f}"
+                # Earlier versions stored a boolean instead of a model probability.
+                if (
+                    decision.get("score_source") == "profile_bait"
+                    or decision.get("profile_bait") is True
+                ):
+                    text += " · Profile bait"
             sections.append(text)
         if not entries:
             sections.append(

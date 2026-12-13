@@ -3,6 +3,7 @@
 .git
 .agents
 .codex
+.codex-attachments
 .aws
 data
 tests

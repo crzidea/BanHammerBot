@@ -21,6 +21,10 @@
 
 Target Python 3.11+, use four-space indentation, and follow Ruff's 100-character line limit. Use `snake_case` for modules/functions, `PascalCase` for classes, and `UPPER_SNAKE_CASE` for constants. Annotate production interfaces. Keep network operations asynchronous and preserve cancellation during shutdown.
 
+## Moderation Decisions
+
+Use the Jev decision model to detect spam, advertising, and profile bait. Do not use hardcoded regular expressions, keyword lists, or phrase matching to classify user content. Improve the evidence and model questions when a case is missed. Keep score validation, thresholds, and permission checks in code.
+
 ## Testing Guidelines
 
 Tests use `unittest`, `IsolatedAsyncioTestCase`, and mocked Telegram/Jev responses; credentials are unnecessary. Name files `test_<area>.py` and methods `test_<behavior>`. Cover consequential behavior changes, especially permissions, dry-run enforcement, API failures, persistence migrations, and shutdown. No numeric coverage threshold is configured. Run relevant tests and Ruff checks before submitting.

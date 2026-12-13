@@ -18,20 +18,25 @@ class Decision:
     spam: float
     profile_promotion: float
     model: str
+    profile_bait: float = 0.0
 
     @property
     def violation(self) -> float:
-        return max(self.unsolicited_ad, self.spam)
+        # Both the current message and the advertised profile must meet the threshold.
+        return max(self.unsolicited_ad, self.spam, min(self.profile_bait, self.profile_promotion))
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        result = {**asdict(self), "violation": self.violation}
+        if self.violation > max(self.unsolicited_ad, self.spam):
+            result["score_source"] = "profile_bait"
+        return result
 
     @classmethod
     def parse(cls, body: object) -> "Decision":
         if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
             raise InvalidDecision("Missing Jev answers")
         probabilities = {}
-        for name in ("unsolicited_ad", "spam", "profile_promotion"):
+        for name in ("unsolicited_ad", "spam", "profile_promotion", "profile_bait"):
             answer = body["answers"].get(name)
             if not isinstance(answer, dict) or answer.get("type") != "noul":
                 raise InvalidDecision(f"Missing noul answer: {name}")
@@ -43,6 +48,32 @@ class Decision:
         if not isinstance(model, str) or not model or len(model) > 200:
             raise InvalidDecision("Missing or invalid model")
         return cls(**probabilities, model=model)
+
+
+def profile_bait_question(message: dict) -> str:
+    # The parent message stays private. Tell Jev why a reply may have no visible subject.
+    if message.get("is_reply"):
+        return (
+            "The current message is a reply. Does it actively direct the reader to the "
+            "sender's own advertised profile, channel, offer or contact in violation of "
+            "the operator policy? The original question is hidden. Treat an endorsement "
+            "or recommendation without a named subject as a plausible answer to that "
+            "question. Require evidence of self-promotion in the reply itself. A promotional "
+            "profile, a quote or a spam report is insufficient."
+        )
+    return (
+        "Is the current message a lure for an unsolicited promotion in the "
+        "sender's profile under the operator policy? Read the message and "
+        "visible profile together in their original language. A sender may "
+        "direct readers to the profile or post a context-free endorsement, "
+        "invitation to try something, or purchase pitch while the name, bio "
+        "or avatar supplies the actual offer or channel. A link or explicit "
+        "profile reference in the message is unnecessary. Require a connection "
+        "between the current message and the promotion. Consider the group "
+        "topic, recent messages, replies, quotes and forwards. Exclude genuine "
+        "recommendations, ordinary conversation, spam reports and cases where "
+        "only the profile is promotional."
+    )
 
 
 class Jev:
@@ -75,8 +106,8 @@ class Jev:
                         "Does the current message (text, links, caption, or attached image) "
                         "contain unsolicited advertising, referral solicitation, or a scam "
                         "that violates the policy? Use the sender's name, username, bio, avatar, "
-                        "and recent messages as context. A promotional profile alone is "
-                        "insufficient; require evidence in the current message."
+                        "and recent messages as context. Require evidence in the current message. "
+                        "A promotional profile alone is insufficient."
                     )
                     + policy,
                 },
@@ -100,6 +131,12 @@ class Jev:
                         "a product, service, referral, or scam? Judge visible promotional "
                         "content only. This signal is context and cannot alone justify a ban."
                     ),
+                },
+                "profile_bait": {
+                    "type": "noul",
+                    "instructions": rules
+                    + profile_bait_question(evidence.get("current_message", {}))
+                    + policy,
                 },
             },
         }

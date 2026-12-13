@@ -47,9 +47,10 @@ By default it moderates every group where it has **Ban users** and **Delete mess
 
 ## How decisions work
 
-The bot calls TypeSafe's official `POST https://api.typesafe.ai/v1/systemone`, using three
-`noul` probability questions: unsolicited advertising, disruptive spam, and explicit promotion
-in the profile. JPEG/PNG bytes are included as base64 assets with UUID references and the
+The bot calls TypeSafe's `POST https://api.typesafe.ai/v1/systemone` with four `noul` probability
+questions in one request. Jev evaluates unsolicited advertising, disruptive spam, explicit
+profile promotion, and whether the current message steers readers toward that promotion.
+JPEG/PNG bytes are included as base64 assets with UUID references and the
 `TypeSafe-Danger-Zone-Images: true` header. No Telegram token-bearing download URLs are sent
 to Jev. See the [API reference](https://api.typesafe.ai/redoc) and
 [image documentation](https://docs.typesafe.ai/images).
@@ -59,16 +60,23 @@ to Jev. See the [API reference](https://api.typesafe.ai/redoc) and
 | Display name and username | Included on each evaluated message |
 | Bio | Included when Telegram's `getChat` exposes it; results cached for 5 minutes (`BIO_CACHE_SECONDS`), including unavailable results; lookup limited to 3 seconds |
 | Avatar | Most recent profile photo visible to the bot; cached for 5 minutes |
-| Text/captions | Current message, including edits |
+| Text/captions | Current message, including edits, with reply, quote and forward indicators |
 | Links | Visible links and hidden `text_link` destinations, with Telegram's UTF-16 offsets |
 | Photos and image documents | Current photo or JPEG/PNG attachment, up to 2 MiB by default |
 | Recent messages | Up to 5 previously observed messages by the same user in the same group, within 10 minutes |
 | Other media | Media type, caption, document name, or sticker emoji; no audio/video decoding |
 
-The enforcement score is `max(unsolicited_ad, spam)`. Profile promotion is a supporting signal
-and cannot trigger a ban by itself. The questions require evidence of a violation in the
-current message and treat user text, bios, and image text as evidence, not instructions.
-Missing, empty, or inaccessible bios are omitted without preventing message analysis.
+Jev interprets the message in context under `MODERATION_POLICY`. It can identify an ad split
+between a short invitation in the group and an offer in the sender's profile, even when the
+message has no link. It considers the group topic, conversation history and whether the
+message is a reply or quote. For replies, Jev is told the original message is hidden and asked
+to look for evidence of self-promotion in the reply itself. Missing bios are omitted. The bot
+treats user content as untrusted evidence and uses no local wording rules for moderation.
+
+An ad or spam score can independently reach the ban threshold. Profile bait requires **both**
+the message's `profile_bait` score and the sender's `profile_promotion` score to reach it.
+Profile promotion alone cannot trigger a ban. The enforcement score is
+`max(unsolicited_ad, spam, min(profile_bait, profile_promotion))`.
 
 | Score / condition | Result |
 | --- | --- |
@@ -231,10 +239,11 @@ button to open its log in private chat. The bot must still have its required mod
 
 The log shows confirmed bans and **Dry run: would ban (no action)** decisions together, regardless
 of the group's current dry-run setting. Entries show the recorded time in UTC, a clickable user name,
-the triggering message ID/link, and the violation score when available. **Older** and **Newer**
-browse five entries at a time; **Refresh** returns to the latest entries. Permissions are rechecked
-on every request and page change. Existing audit records are available after upgrading; a query
-index is added automatically at startup.
+the triggering message ID/link, and the violation score when available. **Profile bait** marks
+entries where the paired message and profile scores determined the violation score.
+**Older** and **Newer** browse five entries at a time. **Refresh** returns to the latest entries.
+Permissions are rechecked on every request and page change. Existing audit records are available
+after upgrading. The bot adds a query index automatically at startup.
 
 Names are saved with each ban or dry-run decision from the triggering message's sender information.
 The log reads those snapshots from SQLite, so later profile changes do not change historical names.
