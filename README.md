@@ -66,12 +66,13 @@ to Jev. See the [API reference](https://api.typesafe.ai/redoc) and
 | Recent messages | Up to 5 previously observed messages by the same user in the same group, within 10 minutes |
 | Other media | Media type, caption, document name, or sticker emoji; no audio/video decoding |
 
-Jev interprets the message in context under `MODERATION_POLICY`. It can identify an ad split
-between a short invitation in the group and an offer in the sender's profile, even when the
-message has no link. It considers the group topic, conversation history and whether the
-message is a reply or quote. For replies, Jev is told the original message is hidden and asked
-to look for evidence of self-promotion in the reply itself. Missing bios are omitted. The bot
-treats user content as untrusted evidence and uses no local wording rules for moderation.
+Jev interprets the message in context under `MODERATION_POLICY`. A sender might invite readers
+to look at their results while advertising daily earnings in their display name. Jev checks
+whether the profile supplies the missing subject of the invitation and whether a follow-up
+continues the pitch. It considers the group topic and ordinary conversational explanations.
+For replies, Jev is told the original message is hidden and asked to look for evidence of
+self-promotion in the reply itself. Missing bios are omitted. The bot treats user content as
+untrusted evidence and uses no local wording rules for moderation.
 
 An ad or spam score can independently reach the ban threshold. Profile bait requires **both**
 the message's `profile_bait` score and the sender's `profile_promotion` score to reach it.
@@ -154,9 +155,13 @@ analyzing a message and again before enforcement; losing either required permiss
 Sender administrator status is also checked again before enforcement. Private management messages,
 channels, and service events are not sent to Jev. Joins use the optional timed-mute policy separately.
 
-Telegram's [banChatMember](https://core.telegram.org/bots/api#banchatmember) revokes a banned user's
-message history in supergroups. The bot also requests deletion of the triggering message for
-basic groups. A deletion error does not overwrite a successful ban in the audit log.
+After Telegram confirms a live ban, the bot explicitly deletes the triggering message. If both
+profile bait and profile promotion meet the ban threshold, it also requests deletion of that
+sender's earlier messages in the same group recorded as `allow` or `would_ban`. This includes
+previously allowed posts even if they have expired from Jev's context or the bot has restarted.
+The bot uses saved message IDs and Telegram's [deleteMessages](https://core.telegram.org/bots/api#deletemessages)
+in batches of up to 100. Telegram [limits deletion](https://core.telegram.org/bots/api#deletemessage)
+to messages sent less than 48 hours ago. A deletion error is recorded alongside the confirmed ban.
 
 ## Configuration
 
@@ -188,7 +193,9 @@ IDs, decisions, model version, action, and sanitized error metadata. Ban-related
 save the sender's display name from the triggering message, including dry-run decisions and pending
 bans; application logs do not include names. Raw messages, bios, and images are not persisted.
 There is no automatic retention policy. Manage retention and access for your deployment. Existing
-databases gain the management tables and nullable audit `user_name` column automatically on startup.
+databases gain the management tables, audit indexes and nullable `user_name` and `sent_at` columns
+automatically on startup. The bot uses the original send time for edited messages. Older records
+without a send time use the audit time to estimate eligibility for deletion.
 
 ## Docker
 

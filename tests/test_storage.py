@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 
@@ -51,7 +52,8 @@ class BanLogStorageTests(unittest.TestCase):
                         decision TEXT, detail TEXT
                     );
                     INSERT INTO audit (update_id, chat_id, user_id, message_id, action)
-                        VALUES (1, -1001, 42, 9, 'would_ban'), (2, -1001, 43, 10, 'banned');
+                        VALUES (1, -1001, 42, 9, 'would_ban'), (2, -1001, 43, 10, 'banned'),
+                               (3, -1001, 43, 5, 'allow');
                 """)
             for _ in range(2):
                 with closing(Store(path)) as store:
@@ -61,6 +63,38 @@ class BanLogStorageTests(unittest.TestCase):
                     self.assertEqual([entry.message_id for entry in entries], [10, 9])
                     self.assertEqual([entry.user_name for entry in entries], [None, None])
                     self.assertEqual(store.offset(), 27)
+                    self.assertEqual(store.previous_message_ids(-1001, 43, 10), [5])
+
+    def test_cleanup_ids_are_unique_recent_and_scoped_to_one_sender_and_group(self):
+        now = int(time.time())
+        with closing(Store(":memory:")) as store:
+            events = [
+                (-1001, 42, 1, "allow", now - 750),
+                (-1001, 42, 1, "allow", now - 750),  # edit
+                (-1001, 42, 2, "allow", now),  # triggering message before edit
+                (-1001, 42, 3, "allow", now - 48 * 3600),  # recent edit of an old post
+                (-1001, 42, 4, "allow", None),  # old audit without send time
+                (-1001, 42, 5, "would_ban", now - 300),
+                (-1001, 42, 6, "exempt_after_decision", now),
+                (-1001, 42, 7, "inactive", now),
+                (-1002, 42, 8, "allow", now),
+                (-1001, 43, 9, "allow", now),
+            ]
+            for i, (chat, user, msg, action, sent_at) in enumerate(events):
+                store.record(
+                    i,
+                    {
+                        "chat": {"id": chat},
+                        "from": {"id": user},
+                        "message_id": msg,
+                        "date": sent_at,
+                    },
+                    action,
+                )
+            store.db.execute(
+                "UPDATE audit SET created_at=datetime('now', '-3 days') WHERE message_id=4"
+            )
+            self.assertEqual(store.previous_message_ids(-1001, 42, 2), [5, 1])
 
     def test_names_are_snapshots_for_each_ban_and_dry_run_and_survive_restart(self):
         with tempfile.TemporaryDirectory() as directory:

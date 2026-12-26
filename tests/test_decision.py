@@ -144,6 +144,11 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
             reply = jev.request({"current_message": {**message, "is_reply": True}}, {})
         original = standalone["questions"]["profile_bait"]["instructions"]
         contextual = reply["questions"]["profile_bait"]["instructions"]
+        self.assertIn("standalone boast", original)
+        self.assertIn("missing subject", original)
+        self.assertIn("recent_messages_by_same_sender", original)
+        self.assertIn("greeting", original)
+        self.assertNotIn("standalone boast", contextual)
         self.assertNotEqual(original, contextual)
         self.assertIn("reply", contextual)
         for prompt in (original, contextual):

@@ -294,7 +294,65 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["score_source"], "profile_bait")
         self.assertEqual(len(self.calls("banChatMember")), 1)
         self.assertEqual(len(self.calls("deleteMessage")), 1)
+        self.assertEqual(
+            self.calls("deleteMessages")[0].kwargs, {"chat_id": -1001, "message_ids": [1]}
+        )
         self.assertNotIn("example_shop", "\n".join(self.store.db.iterdump()))
+
+    async def test_profile_bait_cleanup_uses_audited_ids_after_history_expires(self):
+        self.bot.config = replace(self.config, ban_threshold=0.65)
+        self.jev.decide.return_value = Decision(0.34, 0.22, 0.84, "jev", profile_bait=0.60)
+        await self.bot.handle(update(1, "See how well I did"))
+        self.assertEqual(self.action(1), "allow")
+        self.assertFalse(self.calls("deleteMessage") + self.calls("deleteMessages"))
+        self.bot.history.clear()
+        self.jev.decide.return_value = Decision(0.91, 0.47, 0.83, "jev", profile_bait=0.65)
+        await self.bot.handle(update(2, "Over here"))
+        self.assertEqual(self.action(2), "banned")
+        self.assertEqual(self.calls("deleteMessage")[0].kwargs["message_id"], 2)
+        self.assertEqual(self.calls("deleteMessages")[0].kwargs["message_ids"], [1])
+
+    async def test_ad_ban_without_paired_profile_scores_only_deletes_trigger(self):
+        self.store.record(1, update(1)["message"], "allow")
+        self.jev.decide.return_value = Decision(1, 0, 1, "jev", profile_bait=0.2)
+        await self.bot.handle(update(2))
+        self.assertEqual(self.action(2), "banned")
+        self.assertEqual(len(self.calls("deleteMessage")), 1)
+        self.assertFalse(self.calls("deleteMessages"))
+
+    async def test_profile_bait_cleanup_batches_older_posts_even_if_trigger_already_gone(self):
+        for i in range(1, 102):
+            self.store.record(i, update(i)["message"], "allow")
+        self.delete_error = True
+        self.jev.decide.return_value = Decision(0, 0, 1, "jev", profile_bait=1)
+        await self.bot.handle(update(102))
+        batches = [c.kwargs["message_ids"] for c in self.calls("deleteMessages")]
+        self.assertEqual([len(batch) for batch in batches], [100, 1])
+        self.assertCountEqual(batches[0] + batches[1], range(1, 102))
+        self.assertEqual(self.action(102), "banned")
+
+    async def test_cleanup_requires_confirmed_ban_and_failure_preserves_ban(self):
+        self.store.record(1, update(1)["message"], "allow")
+        self.jev.decide.return_value = Decision(0, 0, 1, "jev", profile_bait=1)
+        original = self.telegram.call.side_effect
+        confirmed = False
+
+        async def call(method, **params):
+            if method == "banChatMember":
+                return confirmed
+            if method == "deleteMessages":
+                raise APIError("telegram", 403)
+            return await original(method, **params)
+
+        self.telegram.call.side_effect = call
+        await self.bot.handle(update(2))
+        self.assertEqual(self.action(2), "error")
+        self.assertFalse(self.calls("deleteMessage") + self.calls("deleteMessages"))
+        confirmed = True
+        await self.bot.handle(update(3))
+        self.assertEqual(self.action(3), "banned")
+        detail = self.store.db.execute("SELECT detail FROM audit WHERE update_id=3").fetchone()
+        self.assertEqual(detail, ("history_delete_code=403",))
 
     async def test_profile_bait_respects_threshold_dry_run_and_fresh_permissions(self):
         self.jev.decide.return_value = Decision(0.1, 0.2, 0.83, "jev", profile_bait=0.98)
@@ -314,6 +372,7 @@ class ModerationTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.handle(update(3, "Link in bio"))
         self.assertEqual(self.action(3), "exempt_after_decision")
         self.assertFalse(self.calls("banChatMember") + self.calls("deleteMessage"))
+        self.assertFalse(self.calls("deleteMessages"))
 
     async def test_reply_and_quote_context_reaches_model_without_other_users_content(self):
         self.jev.decide.return_value = Decision(0.1, 0.2, 1, "jev", profile_bait=0.01)

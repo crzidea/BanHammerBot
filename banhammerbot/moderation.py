@@ -2,11 +2,10 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from typing import Any
 
 from .api import APIError, ImageAsset, Telegram
 from .config import Config
-from .decision import InvalidDecision, Jev
+from .decision import Decision, InvalidDecision, Jev
 from .joins import JoinMute
 from .management import Management, format_duration
 from .permissions import ADMINS, can_manage, has_moderation_rights
@@ -16,6 +15,7 @@ log = logging.getLogger(__name__)
 MEMBERS = {"member", "restricted", "left"}
 MEDIA_TYPES = ("photo", "document", "video", "animation", "sticker", "audio", "voice", "video_note")
 BIO_LOOKUP_TIMEOUT = 3
+DELETE_BATCH_SIZE = 100
 
 
 def message_summary(message: dict) -> dict:
@@ -237,7 +237,7 @@ class Moderator:
         update_id: int,
         message: dict,
         action: str,
-        decision: Any = None,
+        decision: Decision | None = None,
         detail: str | None = None,
     ) -> None:
         self.store.record(
@@ -257,6 +257,30 @@ class Moderator:
             round(decision.violation, 4) if decision else None,
             detail,
         )
+
+    async def delete_after_ban(self, message: dict, decision: Decision) -> str | None:
+        chat_id = message["chat"]["id"]
+        message_id = message["message_id"]
+        errors = []
+        # Keep the triggering message independent of any failures with older messages.
+        try:
+            await self.telegram.call("deleteMessage", chat_id=chat_id, message_id=message_id)
+        except APIError as exc:
+            errors.append(f"delete_code={exc.code}")
+
+        if decision.profile_bait_score >= self.config.ban_threshold:
+            previous = self.store.previous_message_ids(chat_id, message["from"]["id"], message_id)
+            for start in range(0, len(previous), DELETE_BATCH_SIZE):
+                try:
+                    await self.telegram.call(
+                        "deleteMessages",
+                        chat_id=chat_id,
+                        message_ids=previous[start : start + DELETE_BATCH_SIZE],
+                    )
+                except APIError as exc:
+                    errors.append(f"history_delete_code={exc.code}")
+                    break
+        return " ".join(errors) or None
 
     async def handle(self, update: dict) -> None:
         self.management.config = self.config
@@ -334,24 +358,21 @@ class Moderator:
                 self.record(update_id, message, "exempt_after_decision", decision)
                 return
             self.record(update_id, message, "ban_pending", decision)
-            await self.telegram.call(
+            banned = await self.telegram.call(
                 "banChatMember",
                 chat_id=chat_id,
                 user_id=user_id,
                 revoke_messages=True,
             )
-            # Supergroups revoke message history on ban. Explicit deletion also covers basic groups.
+            if banned is not True:
+                self.record(update_id, message, "error", decision, "ban_not_confirmed")
+                return
+            detail = None
             try:
-                await self.telegram.call(
-                    "deleteMessage",
-                    chat_id=chat_id,
-                    message_id=message["message_id"],
-                )
-            except APIError as exc:
-                # A successful ban must remain recorded even when deletion fails or is redundant.
-                self.record(update_id, message, "banned", decision, f"delete_code={exc.code}")
-            else:
-                self.record(update_id, message, "banned", decision)
+                detail = await self.delete_after_ban(message, decision)
+            finally:
+                # Cleanup failure or shutdown must not lose a confirmed ban.
+                self.record(update_id, message, "banned", decision, detail)
         except APIError as exc:
             if exc.retry_after and exc.code == 429 and exc.service == "jev":
                 self.jev_unavailable_until = time.monotonic() + exc.retry_after

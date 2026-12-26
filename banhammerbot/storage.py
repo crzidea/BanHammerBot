@@ -41,11 +41,15 @@ class Store:
                 action TEXT NOT NULL,
                 decision TEXT,
                 detail TEXT,
-                user_name TEXT
+                user_name TEXT,
+                sent_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS audit_ban_log
                 ON audit (chat_id, created_at DESC, update_id DESC)
                 WHERE action IN ('banned', 'would_ban');
+            CREATE INDEX IF NOT EXISTS audit_sender_messages
+                ON audit (chat_id, user_id, created_at DESC)
+                WHERE action IN ('allow', 'would_ban');
             CREATE TABLE IF NOT EXISTS groups (
                 chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, type TEXT NOT NULL
             );
@@ -72,6 +76,9 @@ class Store:
         if "user_name" not in audit_columns:
             with self.db:
                 self.db.execute("ALTER TABLE audit ADD COLUMN user_name TEXT")
+        if "sent_at" not in audit_columns:
+            with self.db:
+                self.db.execute("ALTER TABLE audit ADD COLUMN sent_at INTEGER")
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(group_settings)")}
         if "join_mute_duration" not in columns:
             with self.db:
@@ -181,6 +188,22 @@ class Store:
         row = self.db.execute("SELECT action FROM audit WHERE update_id=?", (update_id,)).fetchone()
         return row is not None and row[0] != "ban_pending"
 
+    def previous_message_ids(self, chat_id: int, user_id: int, exclude_id: int) -> list[int]:
+        # Telegram's deletion window starts at send time, even for a recent edit.
+        # Audits from older versions only have the time of the decision.
+        rows = self.db.execute(
+            """
+            SELECT message_id FROM audit
+            WHERE chat_id=? AND user_id=? AND message_id!=?
+              AND action IN ('allow', 'would_ban')
+              AND created_at > datetime('now', '-48 hours')
+              AND (sent_at IS NULL OR sent_at > unixepoch('now', '-48 hours'))
+            GROUP BY message_id ORDER BY message_id DESC
+            """,
+            (chat_id, user_id, exclude_id),
+        )
+        return [row[0] for row in rows]
+
     def recent_bans(self, chat_id: int, offset: int = 0, limit: int = 6) -> list[BanLogEntry]:
         rows = self.db.execute(
             "SELECT update_id, created_at, user_id, message_id, action, decision, user_name "
@@ -225,8 +248,8 @@ class Store:
             self.db.execute(
                 """INSERT INTO audit
                        (update_id, chat_id, user_id, message_id, action,
-                        decision, detail, user_name)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        decision, detail, user_name, sent_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(update_id) DO UPDATE SET action=excluded.action,
                        decision=excluded.decision, detail=excluded.detail,
                        user_name=COALESCE(audit.user_name, excluded.user_name)""",
@@ -239,6 +262,7 @@ class Store:
                     json.dumps(decision) if decision else None,
                     detail,
                     user_name,
+                    message.get("date"),
                 ),
             )
 

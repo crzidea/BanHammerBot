@@ -21,9 +21,13 @@ class Decision:
     profile_bait: float = 0.0
 
     @property
-    def violation(self) -> float:
+    def profile_bait_score(self) -> float:
         # Both the current message and the advertised profile must meet the threshold.
-        return max(self.unsolicited_ad, self.spam, min(self.profile_bait, self.profile_promotion))
+        return min(self.profile_bait, self.profile_promotion)
+
+    @property
+    def violation(self) -> float:
+        return max(self.unsolicited_ad, self.spam, self.profile_bait_score)
 
     def as_dict(self) -> dict:
         result = {**asdict(self), "violation": self.violation}
@@ -62,17 +66,20 @@ def profile_bait_question(message: dict) -> str:
             "profile, a quote or a spam report is insufficient."
         )
     return (
-        "Is the current message a lure for an unsolicited promotion in the "
-        "sender's profile under the operator policy? Read the message and "
-        "visible profile together in their original language. A sender may "
-        "direct readers to the profile or post a context-free endorsement, "
-        "invitation to try something, or purchase pitch while the name, bio "
-        "or avatar supplies the actual offer or channel. A link or explicit "
-        "profile reference in the message is unnecessary. Require a connection "
-        "between the current message and the promotion. Consider the group "
-        "topic, recent messages, replies, quotes and forwards. Exclude genuine "
-        "recommendations, ordinary conversation, spam reports and cases where "
-        "only the profile is promotional."
+        "Does the current message draw attention to an unsolicited offer in the "
+        "sender's name, username, bio or avatar under the operator policy? Read "
+        "colloquial language in context. The message can be the hook and the "
+        "profile the entire pitch. No link or explicit profile reference is needed. "
+        "Ask what the message invites readers to look at, try, buy or follow. "
+        "A standalone boast inviting readers to see the sender's results, or a "
+        "vague call pointing readers here, is strong evidence when an advertised "
+        "earning opportunity in the display name supplies the missing subject. "
+        "Read recent_messages_by_same_sender in order. A later nudge can renew an "
+        "earlier lure minutes later even with different wording. Require the current "
+        "message to contribute to the pitch. Check for a natural conversational "
+        "purpose given the group topic, replies, quotes and forwards. A greeting, "
+        "genuine question or recommendation, spam report, or off-topic remark alone "
+        "is insufficient even with a promotional profile."
     )
 
 
